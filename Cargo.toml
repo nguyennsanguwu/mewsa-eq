@@ -1,0 +1,39 @@
+[package]
+name = "mewsa-eq"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+description = "MewSa EQ - giao diện Rust nhẹ, đẹp kiểu sakura để chỉnh EQ toàn hệ thống qua Equalizer APO (preset Game / Nhạc / Phim, EQ 10/15 dải)"
+repository = "https://github.com/nguyennsanguwu/mewsa-eq"
+keywords = ["equalizer", "audio", "eq", "windows", "gui"]
+categories = ["multimedia::audio", "gui"]
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+rfd = "0.18"
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["x11", "wayland"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+global-hotkey = "0.11"
+tray-icon = "0.28"
+notify-rust = "4.19"
+rodio = "0.23"
+wasapi = "0.28"
+rustfft = "6.4"
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
