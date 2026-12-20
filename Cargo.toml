@@ -1,6 +1,6 @@
 [package]
 name = "mewsa-eq"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 license = "MIT"
 description = "MewSa EQ - giao diện Rust nhẹ, đẹp kiểu sakura để chỉnh EQ toàn hệ thống qua Equalizer APO (preset Game / Nhạc / Phim, EQ 10/15 dải)"
@@ -30,10 +30,15 @@ windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
 ] }
 
 [profile.release]
 opt-level = 3
-lto = "thin"
+lto = "fat"
+panic = "abort"
 codegen-units = 1
 strip = true

@@ -4,7 +4,7 @@ Giao diện **Rust** nhẹ, phong cách sakura hồng tím, để chỉnh **EQ t
 
 > Đóng MewSa EQ lại hiệu ứng vẫn chạy. Không driver ảo, không đổi thiết bị phát mặc định, không sợ tắt app là mất tiếng.
 
-## Tính năng (v0.2.0)
+## Tính năng (v0.2.1)
 
 ### Âm thanh
 - 🎮 **10 preset sẵn:** Game FPS, Nhạc Sakura, Phim, Bass mạnh, Giọng hát, Phẳng, Valorant/CS2, EDM, Acoustic, Podcast
@@ -26,8 +26,9 @@ Giao diện **Rust** nhẹ, phong cách sakura hồng tím, để chỉnh **EQ t
 
 ### Giao diện
 - 🎨 **5 theme màu sẵn** (Sakura hồng tím, Bầu trời, Matcha, Hoàng hôn, Tím đêm) + **tự chọn màu chính**
-- 🌸 **Hoa sakura rơi nhẹ** trong nền (tắt được)
-- 🖼️ **Nền tự chọn:** ảnh tĩnh png/jpg/webp và **GIF động**, kéo chỉnh độ đậm nền. **Video MP4 chưa hỗ trợ trực tiếp** — đổi sang GIF giúp mình nha
+- 🌸 **Hoa sakura rơi nhẹ** trong nền
+- ⚡ **Nhẹ máy:** sóng nhạc, hoa rơi, nền động GIF/MP4 và thông báo nhỏ đều **bật/tắt được** trong tab Cài đặt — tắt là dừng hẳn thread/vẽ lại của tính năng đó; cửa sổ ẩn xuống khay/thu nhỏ app tự tạm dừng animation
+- 🖼️ **Nền tự chọn:** ảnh tĩnh png/jpg/webp, **GIF động** và **video MP4/M4V/MOV (H.264)** qua Media Foundation của Windows — lặp lại, không tiếng, tối đa ~30 fps, kéo chỉnh độ đậm nền. WebM đọc được tuỳ codec máy có sẵn
 - 🛡️ **An toàn với cấu hình cũ:** app ghi file riêng `mewsa-eq.txt`, chỉ thêm một dòng `Include:` vào `config.txt` và sao lưu bản gốc thành `config.txt.mewsa-backup` trước khi sửa
 
 ## Cài đặt

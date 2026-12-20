@@ -9,6 +9,7 @@
 
 mod apo;
 mod platform;
+mod video;
 
 use apo::{EqState, NightMode, BAND_LABELS10, BAND_LABELS15, PRESETS};
 use eframe::egui;
@@ -94,6 +95,9 @@ struct Strings {
     theme: &'static str,
     custom_color: &'static str,
     petals: &'static str,
+    spectrum_toggle: &'static str,
+    animated_bg: &'static str,
+    toast_toggle: &'static str,
     background: &'static str,
     choose_bg: &'static str,
     clear_bg: &'static str,
@@ -170,11 +174,14 @@ const VI: Strings = Strings {
     theme: "Màu giao diện",
     custom_color: "Màu chính tự chọn",
     petals: "Hoa sakura rơi trong nền",
-    background: "Nền tự chọn (ảnh / GIF động)",
-    choose_bg: "Chọn ảnh/GIF nền",
+    spectrum_toggle: "Sóng nhạc nhảy theo tiếng",
+    animated_bg: "Nền động GIF/MP4 (tắt thì dừng hẳn cho nhẹ máy)",
+    toast_toggle: "Thông báo nhỏ khi chuyển preset",
+    background: "Nền tự chọn (ảnh / GIF / video MP4)",
+    choose_bg: "Chọn ảnh/GIF/video nền",
     clear_bg: "Bỏ nền",
     bg_opacity: "Độ đậm nền",
-    bg_note: "Hỗ trợ png/jpg/webp và GIF động. Video MP4 chưa hỗ trợ trực tiếp, đổi sang GIF giúp em nha.",
+    bg_note: "Hỗ trợ png/jpg/webp, GIF động và video MP4/M4V/MOV (H.264, trên Windows, lặp lại không tiếng). WebM tuỳ codec máy có sẵn.",
     autostart: "Chạy cùng Windows",
     tray: "Thu nhỏ xuống khay hệ thống khi đóng cửa sổ",
     hotkeys: "Phím tắt: Ctrl+Alt+E bật/tắt, Ctrl+Alt+1–6 chuyển 6 preset đầu",
@@ -246,11 +253,14 @@ const EN: Strings = Strings {
     theme: "Theme color",
     custom_color: "Custom main color",
     petals: "Falling sakura petals",
-    background: "Custom background (image / animated GIF)",
+    spectrum_toggle: "Music spectrum animation",
+    animated_bg: "Animated GIF/MP4 background (off stops it completely)",
+    toast_toggle: "Small notification on preset change",
+    background: "Custom background (image / GIF / MP4 video)",
     choose_bg: "Choose background",
     clear_bg: "Remove background",
     bg_opacity: "Background opacity",
-    bg_note: "Supports png/jpg/webp and animated GIF. MP4 video is not supported directly yet, please convert it to GIF.",
+    bg_note: "Supports png/jpg/webp, animated GIF and MP4/M4V/MOV video (H.264, on Windows, loops muted). WebM depends on installed codecs.",
     autostart: "Start with Windows",
     tray: "Minimize to system tray on close",
     hotkeys: "Hotkeys: Ctrl+Alt+E toggle, Ctrl+Alt+1-6 first six presets",
@@ -453,14 +463,21 @@ struct MewSaEq {
     theme_idx: usize,
     custom_color: Option<[u8; 3]>,
     petals: bool,
+    spectrum_enabled: bool,
+    animated_bg: bool,
+    toast_enabled: bool,
     bg_path: String,
     bg_opacity: f32,
     bg: Option<BgImage>,
+    bg_video: Option<video::VideoBg>,
+    bg_video_tex: Option<egui::TextureHandle>,
     bg_load_attempted: bool,
     autostart: bool,
     tray_enabled: bool,
     platform: Platform,
     spectrum: Arc<Mutex<Vec<f32>>>,
+    spectrum_paused: Arc<std::sync::atomic::AtomicBool>,
+    window_hidden: bool,
     undo_stack: Vec<EqState>,
     last_undo_push: Instant,
     ab_active: bool,
@@ -508,14 +525,21 @@ impl MewSaEq {
             theme_idx: 0,
             custom_color: None,
             petals: true,
+            spectrum_enabled: true,
+            animated_bg: true,
+            toast_enabled: true,
             bg_path: String::new(),
             bg_opacity: 0.55,
             bg: None,
+            bg_video: None,
+            bg_video_tex: None,
             bg_load_attempted: false,
             autostart: platform::autostart_get(),
             tray_enabled: false,
             platform: Platform::new(icon.rgba.clone(), icon.width, icon.height),
-            spectrum: platform::start_spectrum(),
+            spectrum: Arc::new(Mutex::new(Vec::new())),
+            spectrum_paused: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            window_hidden: false,
             undo_stack: Vec::new(),
             last_undo_push: Instant::now() - Duration::from_secs(10),
             ab_active: false,
@@ -534,6 +558,9 @@ impl MewSaEq {
             last_foreground: String::new(),
             quit_requested: false,
         };
+        let (spectrum, spectrum_paused) = platform::start_spectrum();
+        app.spectrum = spectrum;
+        app.spectrum_paused = spectrum_paused;
         app.load_settings();
         setup_style(&cc.egui_ctx, &app.theme());
         app.platform
@@ -680,7 +707,9 @@ impl MewSaEq {
     }
 
     fn show_toast(&mut self, text: String) {
-        self.toast = Some((text, Instant::now()));
+        if self.toast_enabled {
+            self.toast = Some((text, Instant::now()));
+        }
     }
 
     fn apply_now(&mut self) {
@@ -757,17 +786,18 @@ impl MewSaEq {
                         self.s().off.to_owned()
                     };
                     self.show_toast(format!("MewSa EQ: {text}"));
-                    platform::notify("MewSa EQ", &text);
+                    if self.toast_enabled { platform::notify("MewSa EQ", &text); }
                 }
                 PlatformEvent::Preset(i) => {
                     if let Some(p) = PRESETS.get(i) {
                         let name = p.name.to_owned();
                         self.apply_preset_by_name(&name);
                         self.show_toast(name.clone());
-                        platform::notify("MewSa EQ", &name);
+                        if self.toast_enabled { platform::notify("MewSa EQ", &name); }
                     }
                 }
                 PlatformEvent::TrayOpen => {
+                    self.window_hidden = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
@@ -977,6 +1007,9 @@ impl MewSaEq {
                 .unwrap_or_default()
         ));
         out.push_str(&format!("petals={}\n", self.petals));
+        out.push_str(&format!("spectrum_enabled={}\n", self.spectrum_enabled));
+        out.push_str(&format!("animated_bg={}\n", self.animated_bg));
+        out.push_str(&format!("toast_enabled={}\n", self.toast_enabled));
         out.push_str(&format!("bg_path={}\n", self.bg_path));
         out.push_str(&format!("bg_opacity={:.2}\n", self.bg_opacity));
         out.push_str(&format!("tray={}\n", self.tray_enabled));
@@ -1072,9 +1105,14 @@ impl MewSaEq {
                     };
                 }
                 "petals" => self.petals = value == "true",
+                "spectrum_enabled" => self.spectrum_enabled = value == "true",
+                "animated_bg" => self.animated_bg = value == "true",
+                "toast_enabled" => self.toast_enabled = value == "true",
                 "bg_path" => {
                     self.bg_path = value.to_owned();
                     self.bg = None;
+                    self.bg_video = None;
+                    self.bg_video_tex = None;
                     self.bg_load_attempted = false;
                 }
                 "bg_opacity" => {
@@ -1231,11 +1269,47 @@ impl MewSaEq {
     }
 
     fn ensure_background(&mut self, ctx: &egui::Context) {
-        if self.bg.is_some() || self.bg_load_attempted || self.bg_path.trim().is_empty() {
+        if self.bg.is_some()
+            || self.bg_video.is_some()
+            || self.bg_load_attempted
+            || self.bg_path.trim().is_empty()
+        {
             return;
         }
         self.bg_load_attempted = true;
-        self.bg = load_background(ctx, &self.bg_path);
+        if video::is_video_path(&self.bg_path) {
+            if self.animated_bg {
+                self.bg_video = video::VideoBg::start(&self.bg_path);
+            }
+        } else {
+            self.bg = load_background(ctx, &self.bg_path);
+        }
+    }
+
+    /// Nhận frame video nền mới nhất và cập nhật texture.
+    fn poll_video_background(&mut self, ctx: &egui::Context) {
+        if !self.animated_bg {
+            return;
+        }
+        let Some(video_bg) = &self.bg_video else {
+            return;
+        };
+        if let Some(frame) = video_bg.latest_frame() {
+            let color = egui::ColorImage::from_rgba_unmultiplied(
+                [frame.width, frame.height],
+                &frame.rgba,
+            );
+            match &mut self.bg_video_tex {
+                Some(tex) => tex.set(color, egui::TextureOptions::LINEAR),
+                None => {
+                    self.bg_video_tex = Some(ctx.load_texture(
+                        "mewsa-bg-video",
+                        color,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                }
+            }
+        }
     }
 }
 
@@ -1247,7 +1321,7 @@ fn load_background(ctx: &egui::Context, path: &str) -> Option<BgImage> {
     if lower.ends_with(".gif") {
         let file = std::fs::File::open(path).ok()?;
         let decoder = image::codecs::gif::GifDecoder::new(std::io::BufReader::new(file)).ok()?;
-        for frame in decoder.into_frames().take(240) {
+        for frame in decoder.into_frames().take(120) {
             let frame = frame.ok()?;
             let (num, den) = frame.delay().numer_denom_ms();
             let delay = if den == 0 {
@@ -1256,7 +1330,7 @@ fn load_background(ctx: &egui::Context, path: &str) -> Option<BgImage> {
                 Duration::from_millis((num / den).max(20) as u64)
             };
             let img = image::DynamicImage::ImageRgba8(frame.into_buffer())
-                .thumbnail(1280, 1280)
+                .thumbnail(1280, 720)
                 .to_rgba8();
             let size = [img.width() as usize, img.height() as usize];
             let color = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
@@ -1266,7 +1340,7 @@ fn load_background(ctx: &egui::Context, path: &str) -> Option<BgImage> {
             ));
         }
     } else {
-        let img = image::open(path).ok()?.thumbnail(1280, 1280).to_rgba8();
+        let img = image::open(path).ok()?.thumbnail(1280, 720).to_rgba8();
         let size = [img.width() as usize, img.height() as usize];
         let color = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
         frames.push((
@@ -1293,6 +1367,7 @@ impl eframe::App for MewSaEq {
         let s = self.s();
         let ctx = root_ui.ctx().clone();
         self.ensure_background(&ctx);
+        self.poll_video_background(&ctx);
         self.poll_background(&ctx);
 
         // Đóng cửa sổ -> ẩn xuống khay nếu bật tuỳ chọn.
@@ -1302,6 +1377,7 @@ impl eframe::App for MewSaEq {
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.window_hidden = true;
         }
 
         // Hoàn tác Ctrl+Z.
@@ -1319,8 +1395,33 @@ impl eframe::App for MewSaEq {
                 self.apply_now();
             }
         }
-        // Nhịp vẽ cho hoa rơi / sóng nhạc / GIF / poll nền.
-        ctx.request_repaint_after(Duration::from_millis(50));
+        // Tối ưu CPU/RAM: chỉ vẽ lại khi có animation thật, tối đa ~30fps;
+        // cửa sổ ẩn/thu nhỏ thì dừng vẽ và tạm dừng thread sóng nhạc/video.
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        let hidden = self.window_hidden || minimized;
+        self.spectrum_paused.store(
+            hidden || !self.spectrum_enabled || self.tab != Tab::Sound,
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        if let Some(video_bg) = &self.bg_video {
+            video_bg.set_paused(hidden || !self.animated_bg);
+        }
+        let animating = self.petals
+            || (self.animated_bg && self.bg_video.is_some())
+            || (self.animated_bg
+                && self.bg.as_ref().is_some_and(|bg| bg.frames.len() > 1))
+            || (self.spectrum_enabled && self.tab == Tab::Sound)
+            || self.toast.is_some();
+        let repaint_after = if hidden {
+            Duration::from_millis(500)
+        } else if self.dirty {
+            Duration::from_millis(60)
+        } else if animating {
+            Duration::from_millis(33)
+        } else {
+            Duration::from_millis(500)
+        };
+        ctx.request_repaint_after(repaint_after);
 
         let theme = self.theme();
         let frame = egui::Frame::new()
@@ -1795,9 +1896,11 @@ impl MewSaEq {
 
         // ---- Sóng nhạc + kiểm tra tai nghe ----
         panel(ui, |ui| {
-            ui.label(egui::RichText::new(s.spectrum).strong().color(theme.accent));
-            draw_spectrum(ui, &self.spectrum, theme);
-            ui.label(egui::RichText::new(s.spectrum_note).color(MUTED).small());
+            if self.spectrum_enabled {
+                ui.label(egui::RichText::new(s.spectrum).strong().color(theme.accent));
+                draw_spectrum(ui, &self.spectrum, theme);
+                ui.label(egui::RichText::new(s.spectrum_note).color(MUTED).small());
+            }
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
                 ui.label(
@@ -1993,6 +2096,30 @@ impl MewSaEq {
             if ui.checkbox(&mut self.petals, s.petals).changed() {
                 self.save_settings();
             }
+            if ui
+                .checkbox(&mut self.spectrum_enabled, s.spectrum_toggle)
+                .changed()
+            {
+                self.save_settings();
+            }
+            if ui.checkbox(&mut self.animated_bg, s.animated_bg).changed() {
+                if self.animated_bg {
+                    // Bật lại: cho phép nạp/chạy nền động trở lại.
+                    self.bg_load_attempted = false;
+                    self.ensure_background(ui.ctx());
+                } else {
+                    // Tắt: dừng hẳn thread video, bỏ texture động.
+                    self.bg_video = None;
+                    self.bg_video_tex = None;
+                }
+                self.save_settings();
+            }
+            if ui.checkbox(&mut self.toast_enabled, s.toast_toggle).changed() {
+                if !self.toast_enabled {
+                    self.toast = None;
+                }
+                self.save_settings();
+            }
         });
         ui.add_space(4.0);
 
@@ -2001,11 +2128,13 @@ impl MewSaEq {
             ui.horizontal(|ui| {
                 if ui.button(s.choose_bg).clicked() {
                     if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Image / GIF", &["png", "jpg", "jpeg", "webp", "gif"])
+                        .add_filter("Ảnh / GIF / Video", &["png", "jpg", "jpeg", "webp", "gif", "mp4", "m4v", "mov", "webm"])
                         .pick_file()
                     {
                         self.bg_path = path.display().to_string();
                         self.bg = None;
+                        self.bg_video = None;
+                        self.bg_video_tex = None;
                         self.bg_load_attempted = false;
                         self.ensure_background(ui.ctx());
                         self.save_settings();
@@ -2014,6 +2143,8 @@ impl MewSaEq {
                 if ui.button(s.clear_bg).clicked() {
                     self.bg_path.clear();
                     self.bg = None;
+                    self.bg_video = None;
+                    self.bg_video_tex = None;
                     self.bg_load_attempted = false;
                     self.save_settings();
                 }
@@ -2112,8 +2243,22 @@ fn paint_background(ui: &egui::Ui, app: &MewSaEq, theme: &Theme) {
         painter.rect_filled(band, 0.0, color);
     }
 
-    if let Some(bg) = &app.bg {
-        let tex = bg.current();
+    let bg_tex = app
+        .bg
+        .as_ref()
+        .map(|bg| {
+            if app.animated_bg {
+                bg.current()
+            } else {
+                &bg.frames[0].0
+            }
+        })
+        .or(if app.animated_bg {
+            app.bg_video_tex.as_ref()
+        } else {
+            None
+        });
+    if let Some(tex) = bg_tex {
         let tex_size = tex.resolution_vec2();
         // Phủ kín nền theo kiểu "cover".
         let scale = (rect.width() / tex_size.x).max(rect.height() / tex_size.y);
@@ -2206,16 +2351,18 @@ fn draw_spectrum(ui: &mut egui::Ui, spectrum: &Arc<Mutex<Vec<f32>>>, theme: &The
         10.0,
         egui::Color32::from_rgba_unmultiplied(0, 0, 0, 70),
     );
-    let bars = spectrum.lock().map(|g| g.clone()).unwrap_or_default();
-    let count = if bars.is_empty() {
-        platform::SPECTRUM_BARS
-    } else {
-        bars.len()
-    };
+    let mut bars = [0.0f32; platform::SPECTRUM_BARS];
+    let mut count = platform::SPECTRUM_BARS;
+    if let Ok(guard) = spectrum.lock() {
+        if !guard.is_empty() {
+            count = guard.len().min(platform::SPECTRUM_BARS);
+            bars[..count].copy_from_slice(&guard[..count]);
+        }
+    }
     let gap = 3.0;
     let bar_w = (rect.width() - 16.0 - gap * (count as f32 - 1.0)) / count as f32;
     for i in 0..count {
-        let value = bars.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+        let value = bars[i].clamp(0.0, 1.0);
         let h = 3.0 + value * (rect.height() - 14.0);
         let x = rect.left() + 8.0 + i as f32 * (bar_w + gap);
         let bar_rect = egui::Rect::from_min_max(

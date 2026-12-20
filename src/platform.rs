@@ -360,20 +360,22 @@ pub const SPECTRUM_BARS: usize = 28;
 /// Bắt đầu luồng sóng nhạc thật (WASAPI loopback + FFT) trên Windows.
 /// Trả về vector độ cao cột 0..=1 dùng chung; Linux/lỗi thì vector rỗng
 /// (giao diện vẽ cột phẳng + ghi chú, không bịa sóng giả).
-pub fn start_spectrum() -> Arc<Mutex<Vec<f32>>> {
+pub fn start_spectrum() -> (Arc<Mutex<Vec<f32>>>, Arc<std::sync::atomic::AtomicBool>) {
     let shared = Arc::new(Mutex::new(Vec::new()));
+    let paused = Arc::new(std::sync::atomic::AtomicBool::new(false));
     #[cfg(windows)]
     {
         let shared_thread = shared.clone();
+        let paused_thread = paused.clone();
         std::thread::spawn(move || {
-            let _ = spectrum_loop(shared_thread);
+            let _ = spectrum_loop(shared_thread, paused_thread);
         });
     }
-    shared
+    (shared, paused)
 }
 
 #[cfg(windows)]
-fn spectrum_loop(shared: Arc<Mutex<Vec<f32>>>) -> Result<(), Box<dyn std::error::Error>> {
+fn spectrum_loop(shared: Arc<Mutex<Vec<f32>>>, paused: Arc<std::sync::atomic::AtomicBool>) -> Result<(), Box<dyn std::error::Error>> {
     use rustfft::{num_complex::Complex, FftPlanner};
     use std::collections::VecDeque;
 
@@ -396,8 +398,35 @@ fn spectrum_loop(shared: Arc<Mutex<Vec<f32>>>) -> Result<(), Box<dyn std::error:
     let fft = planner.plan_fft_forward(fft_size);
     let mut byte_queue: VecDeque<u8> = VecDeque::new();
     let mut mono: VecDeque<f32> = VecDeque::with_capacity(fft_size * 2);
+    // Buffer tái dùng, không cấp phát mỗi vòng.
+    let mut buffer: Vec<Complex<f32>> = vec![Complex::new(0.0, 0.0); fft_size];
+    let mut bars = vec![0.0f32; SPECTRUM_BARS];
+    let hann: Vec<f32> = (0..fft_size)
+        .map(|i| {
+            0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / (fft_size - 1) as f32).cos()
+        })
+        .collect();
+    let bin_ranges: Vec<(usize, usize)> = (0..SPECTRUM_BARS)
+        .map(|i| {
+            let f0 = 40.0 * (16000.0f32 / 40.0).powf(i as f32 / SPECTRUM_BARS as f32);
+            let f1 = 40.0 * (16000.0f32 / 40.0).powf((i + 1) as f32 / SPECTRUM_BARS as f32);
+            let bin0 = ((f0 / 44100.0) * fft_size as f32) as usize;
+            let bin1 = (((f1 / 44100.0) * fft_size as f32) as usize)
+                .max(bin0 + 1)
+                .min(fft_size / 2);
+            (bin0, bin1)
+        })
+        .collect();
+    let mut last_fft = std::time::Instant::now();
 
     loop {
+        if paused.load(std::sync::atomic::Ordering::SeqCst) {
+            // App ẩn/không ở tab Âm thanh: ngủ, bỏ dữ liệu tồn.
+            byte_queue.clear();
+            mono.clear();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            continue;
+        }
         capture_client.read_from_device_to_deque(&mut byte_queue)?;
         // Mỗi frame = 2 kênh float32 = 8 byte.
         while byte_queue.len() >= 8 {
@@ -412,29 +441,17 @@ fn spectrum_loop(shared: Arc<Mutex<Vec<f32>>>) -> Result<(), Box<dyn std::error:
                 mono.pop_front();
             }
         }
-        if mono.len() == fft_size {
-            let mut buffer: Vec<Complex<f32>> = mono
-                .iter()
-                .enumerate()
-                .map(|(i, s)| {
-                    // Cửa sổ Hann.
-                    let w = 0.5
-                        - 0.5
-                            * (2.0 * std::f32::consts::PI * i as f32 / (fft_size - 1) as f32)
-                                .cos();
-                    Complex::new(s * w, 0.0)
-                })
-                .collect();
+        // FFT tối đa ~20 lần/giây là đủ mượt cho cột sóng.
+        if mono.len() == fft_size && last_fft.elapsed() >= std::time::Duration::from_millis(50) {
+            last_fft = std::time::Instant::now();
+            for (i, s) in mono.iter().enumerate() {
+                buffer[i] = Complex::new(s * hann[i], 0.0);
+            }
             fft.process(&mut buffer);
-            // Gom theo thang log tần số thành SPECTRUM_BARS cột.
-            let mut bars = vec![0.0f32; SPECTRUM_BARS];
             for (i, bar) in bars.iter_mut().enumerate() {
-                let f0 = 40.0 * (16000.0f32 / 40.0).powf(i as f32 / SPECTRUM_BARS as f32);
-                let f1 = 40.0 * (16000.0f32 / 40.0).powf((i + 1) as f32 / SPECTRUM_BARS as f32);
-                let bin0 = ((f0 / 44100.0) * fft_size as f32) as usize;
-                let bin1 = (((f1 / 44100.0) * fft_size as f32) as usize).max(bin0 + 1);
+                let (bin0, bin1) = bin_ranges[i];
                 let mut peak = 0.0f32;
-                for bin in bin0..bin1.min(fft_size / 2) {
+                for bin in bin0..bin1 {
                     peak = peak.max(buffer[bin].norm() / (fft_size as f32 / 2.0));
                 }
                 // Thang dB -60..0 -> 0..1.
@@ -442,7 +459,7 @@ fn spectrum_loop(shared: Arc<Mutex<Vec<f32>>>) -> Result<(), Box<dyn std::error:
                 *bar = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
             }
             if let Ok(mut guard) = shared.lock() {
-                *guard = bars;
+                guard.clone_from(&bars);
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(33));
